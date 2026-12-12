@@ -5,10 +5,11 @@ A React + FastAPI book discovery and reader community application. It combines p
 ## What works
 
 - Search Google Books, with Open Library catalog fallback in the API.
+- Browse current-year fiction releases filtered by catalog publication year.
 - Display book metadata, covers, and external ratings when the source provides them.
 - Save books in the browser.
 - Create ratings/reviews, react, and aggregate optional age-band counts.
-- Ask for a spoiler-free reading guide. The API uses a LangGraph flow and LangChain chat model when configured; without a model key it clearly returns a non-LLM fallback.
+- Ask for a spoiler-free reading guide. The API uses a LangGraph flow and LangChain chat model when configured; without a model key the app labels its quick guide as a non-LLM fallback.
 - Trainable PyTorch ranking experiment: train on first-party ratings plus catalog features using `api/ranker.py` after collecting at least 10 labeled reader ratings.
 - Official bestseller lists are available only when an authorized NYT Books API key is configured. The app does not fabricate bestseller ranks.
 
@@ -21,7 +22,7 @@ A React + FastAPI book discovery and reader community application. It combines p
 - Demographic age bands are optional and adult-only; no precise birth dates are collected.
 - No Facebook, Instagram, Goodreads, or Google Reviews scraping is performed. Those sources do not provide unrestricted bulk access to their user-generated content.
 
-The static GitHub Pages build searches Google Books and falls back to Open Library, and stores saves/reviews in that browser's local storage. Shared multi-user reviews/reactions require the FastAPI service and persistent storage. The current backend uses SQLite and is suitable for local/single-instance use; migrate to PostgreSQL before running multiple API instances.
+The static GitHub Pages build searches Google Books and falls back to Open Library, and stores saved books in that browser's local storage. The FastAPI backend stores reviews and reactions in PostgreSQL when `DATABASE_URL` is set, or local SQLite for development. Saved books remain browser-local and are not synchronized across devices. The included Render blueprint provisions PostgreSQL for shared review data.
 
 ### Optional PyTorch model
 
@@ -68,4 +69,11 @@ pytest -q
 
 ## Deployment
 
-The repository includes GitHub Pages workflow for the static UI and `render.yaml` for the API blueprint. Configure `VITE_API_URL` to the deployed API URL during the frontend build, set `CORS_ORIGINS` to the Pages origin, use PostgreSQL for durable multi-user data, and provide API keys via the hosting provider's secret manager.
+The GitHub Pages workflow keeps the UI live. The `render.yaml` blueprint provisions a PostgreSQL database and deploys the FastAPI backend (Render paid plans required).
+
+1. In Render, create a Blueprint from this repository and deploy `render.yaml`.
+2. Set `CORS_ORIGINS` on the API service to `https://nvidya541.github.io`.
+3. Copy the API service's public URL. In the GitHub repository settings, add an Actions variable named `VITE_API_URL` with that base URL (no trailing slash).
+4. Run the **Deploy Folio UI** workflow again so the frontend is built with its API URL.
+
+The API review endpoints and health check are available after deployment. Without an API URL configured, new reviews are stored only in that browser and are not shared; never present that fallback as shared persistence. Optional NYT/OpenAI API keys can be added in Render's secret settings.

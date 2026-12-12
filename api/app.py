@@ -9,33 +9,62 @@ from typing import Any
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 load_dotenv()
 
 DB_PATH = os.getenv("FOLIO_DB_PATH", "folio.db")
+DATABASE_URL = os.getenv("DATABASE_URL", "")
 GOOGLE_BOOKS_KEY = os.getenv("GOOGLE_BOOKS_API_KEY", "")
 NYT_BOOKS_KEY = os.getenv("NYT_BOOKS_API_KEY", "")
 
+
+def execute_sql(connection: Any, query: str, params: tuple[Any, ...] = ()) -> Any:
+    if DATABASE_URL:
+        query = query.replace("?", "%s")
+    return connection.execute(query, params)
+
+
+def table_columns(connection: Any, table: str) -> set[str]:
+    if DATABASE_URL:
+        rows = execute_sql(
+            connection,
+            "SELECT column_name AS name FROM information_schema.columns WHERE table_name = ?",
+            (table,),
+        ).fetchall()
+    else:
+        rows = execute_sql(connection, f"PRAGMA table_info({table})").fetchall()
+    return {row["name"] for row in rows}
+
+
 @contextmanager
 def db():
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
+    if DATABASE_URL:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        connection = psycopg.connect(DATABASE_URL.replace("postgres://", "postgresql://", 1), row_factory=dict_row)
+    else:
+        connection = sqlite3.connect(DB_PATH)
+        connection.row_factory = sqlite3.Row
     try:
         yield connection
         connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 
 
 def init_db() -> None:
     with db() as connection:
-        connection.executescript(
-            """
+        id_type = "SERIAL PRIMARY KEY" if DATABASE_URL else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        statements = f"""
             CREATE TABLE IF NOT EXISTS reviews (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {id_type},
                 book_id TEXT NOT NULL,
                 display_name TEXT NOT NULL,
                 text TEXT NOT NULL,
@@ -47,21 +76,23 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS reactions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {id_type},
                 review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
                 reaction TEXT NOT NULL,
                 actor_key TEXT NOT NULL,
                 UNIQUE(review_id, reaction, actor_key)
             );
             """
-        )
-        columns = {row["name"] for row in connection.execute("PRAGMA table_info(reviews)")}
+        for statement in statements.split(";"):
+            if statement.strip():
+                execute_sql(connection, statement)
+        columns = table_columns(connection, "reviews")
         if "external_rating" not in columns:
-            connection.execute("ALTER TABLE reviews ADD COLUMN external_rating REAL")
+            execute_sql(connection, "ALTER TABLE reviews ADD COLUMN external_rating REAL")
         if "ratings_count" not in columns:
-            connection.execute("ALTER TABLE reviews ADD COLUMN ratings_count INTEGER NOT NULL DEFAULT 0")
+            execute_sql(connection, "ALTER TABLE reviews ADD COLUMN ratings_count INTEGER NOT NULL DEFAULT 0")
         if "publication_year" not in columns:
-            connection.execute("ALTER TABLE reviews ADD COLUMN publication_year INTEGER")
+            execute_sql(connection, "ALTER TABLE reviews ADD COLUMN publication_year INTEGER")
 
 
 @asynccontextmanager
@@ -121,8 +152,10 @@ def normalized_book(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def search_google_books(query: str, limit: int = 20) -> list[dict[str, Any]]:
+async def search_google_books(query: str, limit: int = 20, order_by: str | None = None) -> list[dict[str, Any]]:
     params = {"q": query, "maxResults": min(limit, 40), "printType": "books"}
+    if order_by:
+        params["orderBy"] = order_by
     if GOOGLE_BOOKS_KEY:
         params["key"] = GOOGLE_BOOKS_KEY
     async with httpx.AsyncClient(timeout=12) as client:
@@ -131,11 +164,18 @@ async def search_google_books(query: str, limit: int = 20) -> list[dict[str, Any
     return [normalized_book(item) for item in response.json().get("items", [])]
 
 
-async def search_openlibrary(query: str, limit: int = 20) -> list[dict[str, Any]]:
+async def search_openlibrary(query: str, limit: int = 20, sort: str | None = None) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {
+        "q": query,
+        "limit": min(limit, 40),
+        "fields": "key,title,author_name,first_publish_year,cover_i,edition_count",
+    }
+    if sort:
+        params["sort"] = sort
     async with httpx.AsyncClient(timeout=12) as client:
         response = await client.get(
             "https://openlibrary.org/search.json",
-            params={"q": query, "limit": min(limit, 40), "fields": "key,title,author_name,first_publish_year,cover_i,edition_count"},
+            params=params,
         )
         response.raise_for_status()
     books = []
@@ -177,6 +217,24 @@ async def search_books(q: str, limit: int = 20) -> dict[str, Any]:
     return {"items": books, "source": books[0]["source"] if books else "none"}
 
 
+@app.get("/api/books/new-releases")
+async def new_releases(year: int = Query(default=2026, ge=1900, le=2100), limit: int = Query(default=20, ge=1, le=40)) -> dict[str, Any]:
+    try:
+        books = await search_google_books("subject:fiction", 40, order_by="newest")
+        books = [book for book in books if str(book.get("year", ""))[:4] == str(year)]
+        if books:
+            return {"items": books[:limit], "year": year, "source": "Google Books"}
+    except httpx.HTTPError:
+        pass
+
+    try:
+        books = await search_openlibrary(f"first_publish_year:{year} AND subject:fiction", limit, sort="new")
+        books = [book for book in books if str(book.get("year", ""))[:4] == str(year)]
+    except httpx.HTTPError as error:
+        raise HTTPException(502, "Book catalogs are temporarily unavailable.") from error
+    return {"items": books[:limit], "year": year, "source": books[0]["source"] if books else "Open Library"}
+
+
 @app.get("/api/books/bestsellers")
 async def bestsellers() -> dict[str, Any]:
     if not NYT_BOOKS_KEY:
@@ -213,7 +271,7 @@ async def bestsellers() -> dict[str, Any]:
 @app.get("/api/books/{book_id}/reviews")
 def get_reviews(book_id: str) -> list[dict[str, Any]]:
     with db() as connection:
-        rows = connection.execute(
+        rows = execute_sql(connection,
             """SELECT r.*, COUNT(x.id) AS reactions
                FROM reviews r LEFT JOIN reactions x ON x.review_id = r.id
                WHERE r.book_id = ? GROUP BY r.id ORDER BY r.created_at DESC""",
@@ -225,31 +283,31 @@ def get_reviews(book_id: str) -> list[dict[str, Any]]:
 @app.post("/api/books/{book_id}/reviews")
 def add_review(book_id: str, review: ReviewInput) -> dict[str, Any]:
     with db() as connection:
-        cursor = connection.execute(
+        cursor = execute_sql(connection,
             """INSERT INTO reviews
                (book_id, display_name, text, rating, age_band, external_rating, ratings_count, publication_year, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id""",
             (
                 book_id, review.display_name.strip(), review.text.strip(), review.rating, review.age_band,
                 review.external_rating, review.ratings_count, review.publication_year,
                 datetime.now(timezone.utc).isoformat(),
             ),
         )
-        row = connection.execute("SELECT * FROM reviews WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        row = execute_sql(connection, "SELECT * FROM reviews WHERE id = ?", (cursor.fetchone()["id"],)).fetchone()
     return {**dict(row), "reactions": 0}
 
 
 @app.post("/api/reviews/{review_id}/reactions")
 def react_to_review(review_id: int, reaction: ReactionInput) -> dict[str, Any]:
     with db() as connection:
-        exists = connection.execute("SELECT id FROM reviews WHERE id = ?", (review_id,)).fetchone()
+        exists = execute_sql(connection, "SELECT id FROM reviews WHERE id = ?", (review_id,)).fetchone()
         if not exists:
             raise HTTPException(404, "Review not found.")
-        connection.execute(
-            "INSERT OR IGNORE INTO reactions (review_id, reaction, actor_key) VALUES (?, ?, ?)",
+        execute_sql(connection,
+            "INSERT INTO reactions (review_id, reaction, actor_key) VALUES (?, ?, ?) ON CONFLICT(review_id, reaction, actor_key) DO NOTHING",
             (review_id, reaction.reaction, reaction.actor_key),
         )
-        counts = connection.execute(
+        counts = execute_sql(connection,
             "SELECT reaction, COUNT(*) AS count FROM reactions WHERE review_id = ? GROUP BY reaction", (review_id,)
         ).fetchall()
     return {item["reaction"]: item["count"] for item in counts}
@@ -259,14 +317,14 @@ def react_to_review(review_id: int, reaction: ReactionInput) -> dict[str, Any]:
 def demographics(book_id: str, year: int | None = None) -> dict[str, Any]:
     with db() as connection:
         if year is None:
-            rows = connection.execute(
+            rows = execute_sql(connection,
                 "SELECT age_band, COUNT(*) AS count FROM reviews WHERE book_id = ? AND age_band IS NOT NULL GROUP BY age_band",
                 (book_id,),
             ).fetchall()
         else:
             start = f"{year}-01-01"
             end = f"{year + 1}-01-01"
-            rows = connection.execute(
+            rows = execute_sql(connection,
                 """SELECT age_band, COUNT(*) AS count FROM reviews
                    WHERE book_id = ? AND age_band IS NOT NULL AND created_at >= ? AND created_at < ?
                    GROUP BY age_band""",
@@ -279,9 +337,11 @@ def demographics(book_id: str, year: int | None = None) -> dict[str, Any]:
 async def reading_guide(payload: GuideInput) -> dict[str, Any]:
     try:
         from guide import generate_guide
-        return {"text": await generate_guide(payload.model_dump())}
+        return await generate_guide(payload.model_dump())
     except ImportError:
-        return {"text": "AI reading-guide integration is optional. Configure the LangGraph extras and an authorized model API key to enable it."}
+        return {"text": "A generated reading guide is unavailable because the LangGraph dependencies are not installed.", "mode": "unavailable"}
+    except Exception as error:
+        raise HTTPException(502, "The reading-guide service is unavailable. Try again shortly.") from error
 
 
 @app.post("/api/books/rank")

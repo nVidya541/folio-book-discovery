@@ -44,6 +44,44 @@ def test_bestseller_endpoint_does_not_invent_external_rankings(monkeypatch):
     assert "not bestseller rankings" in result["message"]
 
 
+def test_new_releases_only_returns_requested_publication_year(monkeypatch):
+    async def google_books(*args, **kwargs):
+        return [
+            {"id": "2026-book", "title": "New Story", "year": "2026", "source": "Google Books"},
+            {"id": "2025-book", "title": "Older Story", "year": "2025", "source": "Google Books"},
+        ]
+
+    monkeypatch.setattr(api, "search_google_books", google_books)
+    result = TestClient(api.app).get("/api/books/new-releases?year=2026").json()
+    assert result["year"] == 2026
+    assert [book["id"] for book in result["items"]] == ["2026-book"]
+
+
+def test_reading_guide_uses_explicit_fallback_without_model_key(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    response = TestClient(api.app).post(
+        "/api/books/guide",
+        json={"title": "Sample Novel", "authors": ["A. Reader"], "description": "A catalog summary."},
+    )
+    assert response.status_code == 200
+    assert response.json()["mode"] == "catalog-fallback"
+    assert "general prompts, not an AI-generated analysis" in response.json()["text"]
+
+
+def test_postgres_query_placeholders_are_adapted(monkeypatch):
+    class CaptureConnection:
+        def execute(self, query, params):
+            self.query = query
+            self.params = params
+            return self
+
+    monkeypatch.setattr(api, "DATABASE_URL", "postgresql://example")
+    connection = CaptureConnection()
+    api.execute_sql(connection, "SELECT ? AS id", (7,))
+    assert connection.query == "SELECT %s AS id"
+    assert connection.params == (7,)
+
+
 def test_personalized_ranker_requires_trained_model(tmp_path, monkeypatch):
     monkeypatch.setenv("BOOK_RANKER_PATH", str(tmp_path / "not-trained.pt"))
     response = TestClient(api.app).post("/api/books/rank", json={"candidates": [{"title": "Example"}]})

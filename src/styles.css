@@ -8,3 +8,20 @@ main{max-width:1180px;margin:auto;padding:0 32px}.welcome{display:grid;grid-temp
 @media(max-width:620px){.topbar{height:62px;padding:0 17px}.topbar nav{gap:12px}.topbar nav button{font-size:10px;padding:22px 0}.profile-chip{display:none}.wordmark{font-size:23px}.mark{width:25px;height:25px}.welcome{display:block;padding:36px 0 28px}.welcome h1{font-size:48px}.welcome-art{display:none}.content-grid{padding-top:30px}.book-grid{grid-template-columns:repeat(2,1fr);gap:20px 14px}.cover-wrap{height:200px}.section-title h2{font-size:25px}.section-title .overline{font-size:9px}.filter-button{font-size:9px}.quick-tags{flex-wrap:wrap}footer{gap:10px;flex-direction:column}.search-bar button{padding:0 8px}.skeleton-row{grid-template-columns:repeat(2,1fr)}}
 .review-form select{width:100%;border:1px solid var(--line);background:white;border-radius:6px;padding:10px;font-size:10px;outline-color:#99b09b}
 .source-link{display:inline-block;margin-top:3px;color:#365d4d;font-size:9px;text-decoration:underline}
+:root{--green:#365a75;--ink:#253344;--muted:#6d7988;--line:#e1e6eb;--cream:#fbfcfe}
+body{background:#f3f5f8}
+.app-shell,.topbar{background:var(--cream)}
+.mark,.search-bar button,.review-form button{background:var(--green)}
+.welcome h1 i,.side-heading,.source-link{color:#527d93}
+.book-card{transition:transform .2s ease}
+.cover-wrap{transition:box-shadow .2s ease,outline-color .2s ease}
+.book-card:hover{transform:translateY(-3px)}
+.book-card:hover .cover-wrap{box-shadow:0 10px 24px #2533441a}
+.quick-tags button,.filter-button,.save-button,.ai-button,.search-bar button,.review-form button{transition:background-color .18s ease,color .18s ease,transform .18s ease}
+.quick-tags button:hover,.filter-button:hover{background:#edf2f6;color:var(--green)}
+.ai-button:hover:not(:disabled){background:#e8f0f3;transform:translateY(-1px)}
+.search-bar button:hover,.review-form button:hover{background:#28485f}
+.book-stack{animation:bookFloat 7s ease-in-out infinite}
+.ai-insight{white-space:pre-line}
+@keyframes bookFloat{0%,100%{transform:rotate(-7deg) translateY(0)}50%{transform:rotate(-7deg) translateY(-5px)}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
