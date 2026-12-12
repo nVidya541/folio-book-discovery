@@ -21,7 +21,7 @@ A React + FastAPI book discovery and reader community application. It combines p
 - Demographic age bands are optional and adult-only; no precise birth dates are collected.
 - No Facebook, Instagram, Goodreads, or Google Reviews scraping is performed. Those sources do not provide unrestricted bulk access to their user-generated content.
 
-The static GitHub Pages build can search Google Books and stores saves/reviews in that browser's local storage. Shared multi-user reviews/reactions require the FastAPI service and persistent storage. The current backend uses SQLite and is suitable for local/single-instance use; migrate to PostgreSQL before running multiple API instances.
+The static GitHub Pages build searches Google Books and falls back to Open Library, and stores saves/reviews in that browser's local storage. Shared multi-user reviews/reactions require the FastAPI service and persistent storage. The current backend uses SQLite and is suitable for local/single-instance use; migrate to PostgreSQL before running multiple API instances.
 
 ### Optional PyTorch model
 

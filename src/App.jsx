@@ -4,25 +4,65 @@ import { ArrowDownUp, Bookmark, BookOpen, ChevronRight, Heart, MessageCircle, Se
 const API = import.meta.env.VITE_API_URL || "";
 const starterQuery = "literary fiction";
 
-async function findBooks(query) {
-  try {
-    const response = await fetch(`${API}/api/books/search?q=${encodeURIComponent(query)}`);
-    if (response.ok) return await response.json();
-  } catch { /* use the public catalog directly for the static portfolio demo */ }
-  const response = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=20&printType=books`);
-  if (!response.ok) throw new Error("Book search is unavailable. Try again shortly.");
+async function searchOpenLibrary(query) {
+  const response = await fetch(
+    `https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=20&fields=key,title,author_name,first_publish_year,cover_i`,
+  );
+  if (!response.ok) throw new Error("Open Library search failed.");
   const data = await response.json();
-  return { items: (data.items || []).map(item => {
-    const info = item.volumeInfo || {};
-    return {
-      id: item.id, title: info.title || "Untitled", authors: info.authors || [],
-      description: (info.description || "").replace(/<[^>]*>/g, "").slice(0, 1000),
-      year: (info.publishedDate || "").slice(0, 4), rating: info.averageRating,
-      ratings_count: info.ratingsCount || 0,
-      cover: (info.imageLinks?.thumbnail || "").replace("http://", "https://"),
-      source: "Google Books", external_url: info.infoLink || ""
-    };
-  }), source: "Google Books" };
+  return {
+    items: (data.docs || []).map(item => ({
+      id: item.key?.replace(/^\/works\//, "") || item.title,
+      title: item.title || "Untitled",
+      authors: item.author_name || [],
+      description: "",
+      year: item.first_publish_year || "",
+      rating: null,
+      ratings_count: 0,
+      cover: item.cover_i ? `https://covers.openlibrary.org/b/id/${item.cover_i}-M.jpg` : "",
+      source: "Open Library",
+      external_url: item.key ? `https://openlibrary.org${item.key}` : "",
+    })),
+    source: "Open Library",
+  };
+}
+
+async function findBooks(query) {
+  if (API) {
+    try {
+      const response = await fetch(`${API}/api/books/search?q=${encodeURIComponent(query)}`);
+      if (response.ok) {
+        const data = await response.json();
+        if (data.items?.length) return data;
+      }
+    } catch { /* continue to the public catalogs when the API is unavailable */ }
+  }
+
+  try {
+    const response = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=20&printType=books`);
+    if (response.ok) {
+      const data = await response.json();
+      if (data.items?.length) {
+        return { items: data.items.map(item => {
+          const info = item.volumeInfo || {};
+          return {
+            id: item.id, title: info.title || "Untitled", authors: info.authors || [],
+            description: (info.description || "").replace(/<[^>]*>/g, "").slice(0, 1000),
+            year: (info.publishedDate || "").slice(0, 4), rating: info.averageRating,
+            ratings_count: info.ratingsCount || 0,
+            cover: (info.imageLinks?.thumbnail || "").replace("http://", "https://"),
+            source: "Google Books", external_url: info.infoLink || ""
+          };
+        }), source: "Google Books" };
+      }
+    }
+  } catch { /* try Open Library if Google Books is unavailable */ }
+
+  try {
+    return await searchOpenLibrary(query);
+  } catch {
+    throw new Error("Book catalogs are temporarily unavailable. Try again shortly.");
+  }
 }
 
 function localKey(bookId) { return `folio-reviews-${bookId}`; }
